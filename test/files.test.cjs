@@ -220,6 +220,89 @@ test("syncFolder: 2419 треков — перестановка без повт
   assert.ok(!Object.keys(files).some((n) => n.endsWith(".tmp")));
 });
 
+test("syncFolder: прерванная перенумерация, файл из плана удалён вручную — остальное доделывается", async () => {
+  const dir = memoryDir();
+  await put(dir, {
+    "_ymd-x.tmp": "AAA", // a уже перенесён во временное имя, а «02. A - b.mp3» пользователь удалил
+    "_сведения/info.json": JSON.stringify({ files: { a: "01. A - a.mp3", b: "02. A - b.mp3" } }),
+    "_сведения/renames.json": JSON.stringify({ phase: "stage", files: [
+      { id: "a", from: "01. A - a.mp3", to: "02. A - a.mp3", tmp: "_ymd-x.tmp" },
+      { id: "b", from: "02. A - b.mp3", to: "01. A - b.mp3", tmp: "_ymd-y.tmp" },
+    ] }),
+  });
+  const jobs = await F.syncFolder(playlist(["b", "a"]), dir, stats());
+  assert.deepEqual(Array.from(jobs, (t) => t.id), ["b"]); // пропавший трек скачается заново
+  const files = dumpDir(dir);
+  assert.equal(files["02. A - a.mp3"], "AAA");
+  assert.equal(files["_сведения/renames.json"], undefined);
+  assert.ok(!Object.keys(files).some((n) => n.endsWith(".tmp")));
+  assert.deepEqual(JSON.parse(files["_сведения/info.json"]).files, { a: "02. A - a.mp3" });
+});
+
+test("syncFolder: прерванная перенумерация — чужой файл на месте пропавшего трека не выдаётся за него", async () => {
+  const dir = memoryDir();
+  await put(dir, {
+    "01. A - b.mp3": "ЧУЖОЙ", // b удалили вручную, а под его новым именем лежит посторонний файл
+    "_сведения/info.json": JSON.stringify({ files: { b: "02. A - b.mp3" } }),
+    "_сведения/renames.json": JSON.stringify({ phase: "stage", files: [
+      { id: "b", from: "02. A - b.mp3", to: "01. A - b.mp3", tmp: "_ymd-y.tmp" } ] }),
+  });
+  const jobs = await F.syncFolder(playlist(["b"]), dir, stats());
+  assert.deepEqual(Array.from(jobs, (t) => t.id), ["b"]);
+  const files = dumpDir(dir);
+  assert.equal(files["01. A - b.mp3"], undefined);
+  assert.equal(files["_убраны из плейлиста/01. A - b.mp3"], "ЧУЖОЙ");
+});
+
+test("syncFolder: info.json не прочитался — исправный план перенумерации всё равно доделывается", async () => {
+  const dir = memoryDir();
+  await put(dir, {
+    "_ymd-x.tmp": "AAA",
+    "_сведения/info.json": "{ испорчен",
+    "_сведения/renames.json": JSON.stringify({ phase: "finish", files: [
+      { id: "a", from: "01. A - a.mp3", to: "02. A - a.mp3", tmp: "_ymd-x.tmp" } ] }),
+  });
+  const jobs = await F.syncFolder(playlist(["z", "a"]), dir, stats());
+  assert.deepEqual(Array.from(jobs, (t) => t.id), ["z"]);
+  const files = dumpDir(dir);
+  assert.equal(files["02. A - a.mp3"], "AAA");
+  assert.equal(files["_сведения/renames.json"], undefined);
+});
+
+test("syncFolder: испорченный план перенумерации не останавливает обновление", async () => {
+  const dir = memoryDir();
+  await put(dir, {
+    "01. A - a.mp3": "AAA",
+    "_сведения/info.json": JSON.stringify({ files: { a: "01. A - a.mp3" } }),
+    "_сведения/renames.json": JSON.stringify({ phase: "stage", files: [{ id: "a" }] }),
+  });
+  const jobs = await F.syncFolder(playlist(["a"]), dir, stats());
+  assert.equal(jobs.length, 0);
+  assert.equal(dumpDir(dir)["_сведения/renames.json"], undefined);
+});
+
+test("syncFolder: чужой файл на новом месте и убранный трек сохраняют имена, ничего не затирается", async () => {
+  const dir = memoryDir();
+  await put(dir, {
+    "01. A - a.mp3": "AAA", "02. A - b.mp3": "BBB",
+    "01. A - c.mp3": "ЧУЖОЙ", // лежит на новом месте трека c, в описании его нет
+    "03. A - c.mp3": "CCC",
+    "_убраны из плейлиста/01. A - c.mp3": "СТАРЫЙ ЧУЖОЙ",
+    "_убраны из плейлиста/02. A - b.mp3": "СТАРЫЙ B",
+    "_сведения/info.json": JSON.stringify({ files: { a: "01. A - a.mp3", b: "02. A - b.mp3", c: "03. A - c.mp3" } }),
+  });
+  const s = stats();
+  await F.syncFolder(playlist(["c", "a"]), dir, s); // b убрали, c встал первым
+  const files = dumpDir(dir);
+  assert.equal(files["01. A - c.mp3"], "CCC");
+  assert.equal(files["02. A - a.mp3"], "AAA");
+  assert.equal(files["_убраны из плейлиста/01. A - c.mp3"], "СТАРЫЙ ЧУЖОЙ");
+  assert.equal(files["_убраны из плейлиста/01. A - c (2).mp3"], "ЧУЖОЙ");
+  assert.equal(files["_убраны из плейлиста/02. A - b.mp3"], "СТАРЫЙ B");
+  assert.equal(files["_убраны из плейлиста/02. A - b (2).mp3"], "BBB");
+  assert.equal(s.removed, 2);
+});
+
 test("syncFolder: сайт показал меньше 80% — ничего не убираем", async () => {
   const dir = memoryDir();
   await put(dir, {

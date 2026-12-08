@@ -47,6 +47,27 @@ async function readJson(dir, name) {
   }
 }
 
+// Папка «убранных» и подбор свободных имён в ней: если такое имя уже есть, добавляем « (2)», « (3)»…
+// чтобы ничего не затереть. Имена занимаются сразу, поэтому переносить можно параллельно.
+async function removedDir(dir, data) {
+  const handle = await dir.getDirectoryHandle(removedDirOf(data), { create: true });
+  await writeReadme(handle, removedReadme(data));
+  const taken = new Set();
+  for await (const [name] of handle.entries()) taken.add(name.toLowerCase()); // Windows не различает регистр
+  const freeName = (name) => {
+    const dot = name.lastIndexOf(".");
+    const base = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : "";
+    for (let i = 1; ; i++) {
+      const candidate = i === 1 ? name : `${base} (${i})${ext}`;
+      if (!taken.has(candidate.toLowerCase())) {
+        taken.add(candidate.toLowerCase());
+        return candidate;
+      }
+    }
+  };
+  return { handle, freeName };
+}
+
 async function fileSize(dir, name) {
   try {
     return (await (await dir.getFileHandle(name)).getFile()).size;
@@ -223,51 +244,55 @@ const removedReadme = (data) => `ПАПКА «${removedDirOf(data)}»
 
 // ------------------------------------------------------------ сверка с уже скачанным
 // Сохраняем план до первого перемещения. После сбоя имя трека можно узнать на любой стадии.
+// Файл, который пропал между запусками (его удалили вручную), не мешает остальным: он выпадает из плана,
+// а трек потом скачивается заново.
 async function finishRenames({ dir, infoDir, info, data, names, stats, step, parallel }, plan) {
+  const missing = new Set();
   if (plan.phase === "stage") {
     let staged = 0;
-    await pool(plan.files, parallel, async ({ from, tmp }) => {
+    await pool(plan.files, parallel, async ({ id, from, tmp }) => {
       if (names.has(from)) {
         await moveFile(dir, from, dir, tmp);
         names.add(tmp);
         names.delete(from);
       } else if (!names.has(tmp)) {
-        throw new Error(`Не найден файл для перенумерации: ${from}`);
+        missing.add(id);
       }
       step(`Готовлю файлы к перенумерации: ${++staged} из ${plan.files.length}`);
     });
+    // На новом месте лежит чужой файл, которого нет в описании: убираем его в сторону, не удаляя.
+    // Для пропавшего трека тоже — иначе потом чужой файл приняли бы за него по совпадению имени.
     const conflicts = plan.files.filter(({ to }) => names.has(to));
     if (conflicts.length) {
-      const removed = await dir.getDirectoryHandle(removedDirOf(data), { create: true });
-      await writeReadme(removed, removedReadme(data));
-      await pool(conflicts, parallel, async ({ to, tmp }) => {
-        // Уникальное имя сохраняет обе версии, если такой файл уже есть среди убранных.
-        await moveFile(dir, to, removed, `${tmp.slice(0, -4)}.mp3`);
+      const removed = await removedDir(dir, data);
+      await pool(conflicts, parallel, async ({ to }) => {
+        await moveFile(dir, to, removed.handle, removed.freeName(to));
         names.delete(to);
         stats.removed++;
       });
     }
-    plan = { ...plan, phase: "finish" };
+    plan = { ...plan, phase: "finish", files: plan.files.filter(({ id }) => !missing.has(id)) };
     await writeText(infoDir, RENAME_FILE, JSON.stringify(plan));
   }
 
   let finished = 0;
-  await pool(plan.files, parallel, async ({ tmp, to }) => {
+  await pool(plan.files, parallel, async ({ id, tmp, to }) => {
     if (names.has(tmp)) {
       await moveFile(dir, tmp, dir, to);
       names.delete(tmp);
       names.add(to);
     } else if (!names.has(to)) {
-      throw new Error(`Не найден файл для перенумерации: ${to}`);
+      missing.add(id);
+      return;
     }
     stats.renamed++;
     step(`Перенумеровываю файлы: ${++finished} из ${plan.files.length}`);
   });
   const targets = new Set(plan.files.map(({ to }) => to));
   for (const [id, name] of Object.entries(info.files)) {
-    if (targets.has(name)) delete info.files[id];
+    if (targets.has(name) || missing.has(id)) delete info.files[id];
   }
-  for (const { id, to } of plan.files) info.files[id] = to;
+  for (const { id, to } of plan.files) if (!missing.has(id)) info.files[id] = to;
   await writeText(infoDir, INFO_FILE, JSON.stringify(info, null, 1));
   await infoDir.removeEntry(RENAME_FILE);
 }
@@ -296,14 +321,19 @@ async function syncFolder(data, dir, stats, step = () => {}, parallel = EXT.DEFA
   }
 
   const infoDir = await dir.getDirectoryHandle(INFO_DIR, { create: true });
-  const info = await readJson(infoDir, INFO_FILE);
+  let info = await readJson(infoDir, INFO_FILE);
   const pending = await readJson(infoDir, RENAME_FILE);
-  const renameContext = { dir, infoDir, info, data, names, stats, step, parallel };
   if (pending) {
-    if (!info?.files || !Array.isArray(pending.files) || !["stage", "finish"].includes(pending.phase)) {
-      throw new Error("Не удалось прочитать данные незавершённой перенумерации.");
+    const valid = Array.isArray(pending.files) && ["stage", "finish"].includes(pending.phase)
+      && pending.files.every((f) => f && f.id && f.from && f.to && f.tmp);
+    // испорченный план не должен навсегда останавливать обновление: забываем его, недостающее скачается;
+    // исправный доделываем, даже если info.json не прочитался, — иначе временные файлы потеряли бы имена
+    if (valid) {
+      if (!info?.files) info = { ...info, files: {} };
+      await finishRenames({ dir, infoDir, info, data, names, stats, step, parallel }, pending);
+    } else {
+      await infoDir.removeEntry(RENAME_FILE);
     }
-    await finishRenames(renameContext, pending);
   }
   const old = new Map(Object.entries((info && info.files) || {}));
   const keepMissing = !!(data.expected && data.tracks.length < data.expected * PARTIAL_SHARE);
@@ -330,11 +360,10 @@ async function syncFolder(data, dir, stats, step = () => {}, parallel = EXT.DEFA
   if (gone.length && keepMissing) {
     stats.kept += gone.length;
   } else if (gone.length) {
-    const removed = await dir.getDirectoryHandle(removedDirOf(data), { create: true });
-    await writeReadme(removed, removedReadme(data));
+    const removed = await removedDir(dir, data);
     let n = 0;
     await pool(gone, parallel, async (name) => {
-      await moveFile(dir, name, removed, name);
+      await moveFile(dir, name, removed.handle, removed.freeName(name));
       names.delete(name);
       stats.removed++;
       step(`Убираю треки, которых больше нет: ${++n} из ${gone.length}`);
@@ -352,7 +381,7 @@ async function syncFolder(data, dir, stats, step = () => {}, parallel = EXT.DEFA
     }
     const plan = { phase: "stage", files: renames };
     await writeText(infoDir, RENAME_FILE, JSON.stringify(plan));
-    await finishRenames(renameContext, plan);
+    await finishRenames({ dir, infoDir, info, data, names, stats, step, parallel }, plan);
   }
 
   // остальное: файл с нужным именем уже есть (описания не было) — берём его, иначе качаем

@@ -39,7 +39,7 @@ function album(order = TRACKS.map((t) => t.id), id = "77") {
 
 const stub = {
   runtime: {
-    getURL: (p) => "/extension/" + p, getManifest: () => ({ version: "0.1.0", name: "Yandex Music Downloader" }), reload() {},
+    getURL: (p) => "/extension/" + p, getManifest: () => ({ version: "1.1.1", name: "Yandex Music Downloader" }), reload() {},
     sendMessage: async (m) => {
       __log.push("msg " + m.type);
       if (m.type === "checkUpdate") return {};
