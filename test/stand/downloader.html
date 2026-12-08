@@ -110,7 +110,14 @@ const stub = {
         }
         fire(ch);
       },
-      remove: async (k) => { for (const x of [].concat(k)) delete store[x]; },
+      remove: async (k) => {
+        const ch = {};
+        for (const x of [].concat(k)) if (x in store) {
+          ch[x] = { oldValue: store[x] };
+          delete store[x];
+        }
+        fire(ch);
+      },
     },
     onChanged: { addListener: (f) => listeners.push(f), removeListener: (f) => { const i = listeners.indexOf(f); if (i >= 0) listeners.splice(i, 1); } },
   },

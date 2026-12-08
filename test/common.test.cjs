@@ -1,7 +1,7 @@
 // common.js: разбор ссылок, ключ задачи, имена файлов для Windows, застывшие этапы.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { loadScripts } = require("./stub.cjs");
+const { chromeStub, loadScripts } = require("./stub.cjs");
 
 const { EXT } = loadScripts(["common.js"]);
 
@@ -58,6 +58,9 @@ test("safeName: допустимо в Windows", () => {
   assert.equal(EXT.safeName("COM1"), "_COM1");
   assert.equal(EXT.safeName("Console"), "Console");
   assert.equal(EXT.safeName("x".repeat(200)).length, 80);
+  assert.equal(EXT.safeName("A\u200dB\u0081C\uFDD0D"), "A_B_C_D");
+  assert.equal(EXT.safeName("A🎵Б", 2), "A");
+  assert.equal(EXT.safeName("A🎵Б", 3), "A🎵");
 });
 
 test("isActive: застывшие этапы не считаются идущими", () => {
@@ -90,10 +93,28 @@ test("настройки: значения по умолчанию и защит
   const plain = (v) => JSON.parse(JSON.stringify(v));
   assert.deepEqual(plain(EXT.normalizeSettings(undefined)), plain(EXT.DEFAULTS));
   assert.deepEqual(plain(EXT.normalizeSettings({ parallel: 5, quality: "192", tags: false, tagCover: "none", coverFile: false })),
-    { parallel: 5, quality: "192", tags: false, tagCover: "none", coverFile: false });
+    { parallel: 5, quality: "192", tags: false, tagCover: "none", coverFile: false, notify: true });
   // неизвестные и испорченные значения — по умолчанию
   const s = plain(EXT.normalizeSettings({ parallel: 40, quality: "flac", tags: "да", tagCover: "1x1", extra: 1 }));
   assert.deepEqual(s, plain(EXT.DEFAULTS));
+});
+
+test("saveSettings: быстрые правки в разных вкладках сохраняются, сброс удаляет настройки", async () => {
+  const { chrome, local } = chromeStub({ local: { settings: { parallel: 3, tags: true, quality: "192" } } });
+  let queued = Promise.resolve();
+  const navigator = { locks: { request: (name, callback) => {
+    assert.equal(name, "ymd-settings");
+    const result = queued.then(callback);
+    queued = result.catch(() => {});
+    return result;
+  } } };
+  const a = loadScripts(["common.js"], { chrome, navigator }).EXT;
+  const b = loadScripts(["common.js"], { chrome, navigator }).EXT;
+  await Promise.all([a.saveSettings({ parallel: 4 }), b.saveSettings({ notify: false })]);
+  assert.deepEqual(local.settings, { parallel: 4, quality: "192", notify: false });
+  await Promise.all([b.saveSettings({ tags: false }), a.saveSettings(null)]);
+  assert.equal(local.settings, undefined);
+  assert.equal((await b.loadSettings()).parallel, 3);
 });
 
 test("loadSettings: из storage, а без storage — по умолчанию", async () => {

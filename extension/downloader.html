@@ -198,7 +198,8 @@
   .seg button:hover:not(:disabled) { color:var(--fg); filter:none; }
   .seg button[aria-checked="true"] { background:var(--accent); color:var(--on-accent); font-weight:600; }
   .check { flex:none; width:20px; height:20px; accent-color:var(--accent); cursor:pointer; margin:0; }
-  #prefsNote { color:var(--muted); font-size:12px; margin:8px 2px 0; min-height:18px; }
+  .prefs-foot { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-top:12px; }
+  #prefsNote { color:var(--muted); font-size:12px; margin:0; }
 
   @media (max-width:480px) {
     .pref { flex-wrap:wrap; }
@@ -301,9 +302,9 @@
     <section class="card prefs">
       <h3>Загрузка</h3>
       <div class="pref">
-        <div class="pref-text"><b>Сколько треков качать сразу</b>
-          <small>Если загрузка часто обрывается (медленный интернет, VPN), поставьте меньше.</small></div>
-        <div class="seg" role="radiogroup" data-pref="parallel" aria-label="Сколько треков качать сразу"></div>
+        <div class="pref-text"><b>Одновременные операции</b>
+          <small>Сколько треков скачивать, переносить или переименовывать одновременно. Обычно хватает 3. При обрывах, через VPN или на внешнем диске попробуйте 1–2.</small></div>
+        <div class="seg" role="radiogroup" data-pref="parallel" aria-label="Одновременные операции"></div>
       </div>
       <div class="pref">
         <div class="pref-text"><b>Качество mp3</b>
@@ -326,7 +327,15 @@
           <small>Обложка альбома в полном размере рядом с треками.</small></div>
         <input class="check" type="checkbox" data-pref="coverFile" aria-label="Файл cover.jpg в папке альбома">
       </div>
-      <p id="prefsNote">Действуют со следующей загрузки. Уже скачанные треки не меняются.</p>
+      <div class="pref">
+        <div class="pref-text"><b>Системные уведомления</b>
+          <small>Сообщать о завершении очереди, если вкладка загрузок в фоне.</small></div>
+        <input class="check" type="checkbox" data-pref="notify" aria-label="Системные уведомления">
+      </div>
+      <div class="prefs-foot">
+        <p id="prefsNote" role="status">Настройки загрузки действуют со следующего альбома или плейлиста.</p>
+        <button id="prefsReset" type="button">Сбросить настройки</button>
+      </div>
     </section>
   </div>
 

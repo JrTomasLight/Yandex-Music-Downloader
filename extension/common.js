@@ -100,13 +100,14 @@ self.EXT = (() => {
   // Настройки вкладки «Настройки» (chrome.storage.local, ключ settings). Неизвестные и испорченные значения
   // заменяются значениями по умолчанию — настройки из будущей версии не ломают эту.
   const DEFAULTS = Object.freeze({
-    parallel: 3,          // треков одновременно: 1, 2, 3, 5
+    parallel: 3,          // загрузки и операции с файлами: от 1 до 5 одновременно
     quality: "best",      // "best" — до 320 кбит/с, "192" — экономное
     tags: true,           // теги ID3 в файлах
     tagCover: "600x600",  // обложка в тегах: 400x400, 600x600, 1000x1000, "none"
     coverFile: true,      // cover.jpg рядом с треками альбома
+    notify: true,         // системное уведомление в конце очереди
   });
-  const CHOICES = { parallel: [1, 2, 3, 5], quality: ["best", "192"], tagCover: ["400x400", "600x600", "1000x1000", "none"] };
+  const CHOICES = { parallel: [1, 2, 3, 4, 5], quality: ["best", "192"], tagCover: ["400x400", "600x600", "1000x1000", "none"] };
   function normalizeSettings(s) {
     const out = { ...DEFAULTS };
     for (const k of Object.keys(DEFAULTS)) {
@@ -121,6 +122,26 @@ self.EXT = (() => {
     } catch {
       return { ...DEFAULTS };
     }
+  }
+
+  // Сохраняем только отличия от значений по умолчанию. Блокировка общая для вкладок загрузок.
+  let savingSettings = Promise.resolve();
+  function saveSettings(changes) {
+    const write = async () => {
+      const store = chrome.storage.local;
+      if (changes === null) return store.remove("settings");
+      const { settings } = await store.get("settings");
+      const next = { ...settings, ...changes };
+      for (const [key, value] of Object.entries(DEFAULTS)) {
+        if (next[key] === value) delete next[key];
+      }
+      await store.set({ settings: next });
+    };
+    const locks = globalThis.navigator?.locks;
+    if (locks) return locks.request("ymd-settings", write);
+    const result = savingSettings.then(write);
+    savingSettings = result.catch(() => {});
+    return result;
   }
 
   // 1 трек, 2 трека, 5 треков
@@ -147,14 +168,15 @@ self.EXT = (() => {
   // убираем их и после обрезки по длине. Имена устройств (CON, NUL, COM1…) Windows не даёт создать
   // даже с расширением («Con.mp3»), а песня с таким названием вполне может быть.
   const RESERVED = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i;
+  const ILLEGAL_NAME = /[<>:"/\\|?*~\p{Cc}\p{Cf}\p{Cs}\p{Noncharacter_Code_Point}]/gu;
   function safeName(s, limit = 80) {
     const trim = (x) => x.replace(/^[.\s]+|[.\s]+$/g, "");
     // сначала переводы строк и табуляции — в пробелы, потом запрещённые символы — в «_»
-    s = trim(String(s || "").replace(/\s+/g, " ").replace(/[<>:"/\\|?*\x00-\x1f~]/g, "_"));
-    s = trim(s.slice(0, limit)) || "untitled";
+    s = trim(String(s || "").replace(/\s+/g, " ").replace(ILLEGAL_NAME, "_"));
+    s = trim(s.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "")) || "untitled";
     return RESERVED.test(s) ? "_" + s : s;
   }
 
   return { ACTIVE, STALE_MS, isActive, isMusicHost, pathParts, parseLink, keyOfLink, keyOf, linkUrl, coverUrl, plural, safeName,
-    DEFAULTS, CHOICES, normalizeSettings, loadSettings };
+    DEFAULTS, CHOICES, normalizeSettings, loadSettings, saveSettings };
 })();

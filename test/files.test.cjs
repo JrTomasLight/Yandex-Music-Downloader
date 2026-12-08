@@ -160,6 +160,66 @@ test("syncFolder: два трека меняются местами — имен
   assert.ok(!Object.keys(files).some((n) => n.endsWith(".tmp")));
 });
 
+for (const stage of ["Готовлю файлы", "Перенумеровываю файлы"]) {
+  test(`syncFolder: продолжает после прерывания на этапе «${stage}»`, async () => {
+    const dir = memoryDir();
+    // У треков одинаковое имя — новое имя первого совпадает со старым именем второго.
+    const a = "01. Трек.mp3", b = "02. Трек.mp3";
+    await put(dir, {
+      [a]: "AAA", [b]: "BBB",
+      "_сведения/info.json": JSON.stringify({ files: { a, b } }),
+    });
+    const switched = () => playlist(["b", "a"], { tracks: [
+      { id: "b", stem: "01. Трек" }, { id: "a", stem: "02. Трек" },
+    ] });
+    await assert.rejects(F.syncFolder(switched(), dir, stats(), (note) => {
+      if (note.startsWith(stage)) throw new Error("прервано");
+    }, 1), /прервано/);
+    assert.ok(dumpDir(dir)["_сведения/renames.json"]);
+    const jobs = await F.syncFolder(switched(), dir, stats());
+    assert.equal(jobs.length, 0);
+    const files = dumpDir(dir);
+    assert.equal(files[a], "BBB");
+    assert.equal(files[b], "AAA");
+    assert.deepEqual(JSON.parse(files["_сведения/info.json"]).files, { a: b, b: a });
+    assert.equal(files["_сведения/renames.json"], undefined);
+    assert.ok(!Object.keys(files).some((n) => n.endsWith(".tmp")));
+  });
+}
+
+test("syncFolder: 2419 треков — перестановка без повторных загрузок, максимум две записи одновременно", async () => {
+  const dir = memoryDir();
+  const ids = Array.from({ length: 2419 }, (_, i) => String(i + 1));
+  const before = playlist(ids);
+  const saved = Object.fromEntries(before.tracks.map(({ id, stem }) => [id, `${stem}.mp3`]));
+  await put(dir, {
+    ...Object.fromEntries(Object.entries(saved).map(([id, name]) => [name, id])),
+    "_сведения/info.json": JSON.stringify({ files: saved }),
+  });
+  const getFileHandle = dir.getFileHandle;
+  let writing = 0, peak = 0;
+  dir.getFileHandle = async (name, options) => {
+    const handle = await getFileHandle(name, options);
+    return { ...handle, async createWritable() {
+      const writable = await handle.createWritable();
+      return { ...writable, async write(data) {
+        peak = Math.max(peak, ++writing);
+        await new Promise((resolve) => setImmediate(resolve));
+        try { await writable.write(data); } finally { writing--; }
+      } };
+    } };
+  };
+  const data = playlist([...ids.slice(1), ids[0]]);
+  const s = stats();
+  const jobs = await F.syncFolder(data, dir, s, undefined, 2);
+  assert.equal(peak, 2);
+  assert.equal(jobs.length, 0);
+  assert.equal(s.renamed, ids.length);
+  const files = dumpDir(dir);
+  for (const t of data.tracks) assert.equal(files[t.file], t.id);
+  assert.ok(!Object.keys(files).some((n) => n.endsWith(".tmp")));
+});
+
 test("syncFolder: сайт показал меньше 80% — ничего не убираем", async () => {
   const dir = memoryDir();
   await put(dir, {

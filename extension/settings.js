@@ -3,61 +3,81 @@
 
 (() => {
   const LABELS = {
-    parallel: { 1: "1", 2: "2", 3: "3", 5: "5" },
     quality: { best: "Лучшее", 192: "Экономное" },
     tagCover: { "400x400": "400 px", "600x600": "600 px", "1000x1000": "1000 px", none: "Без обложки" },
   };
-  let current = { ...EXT.DEFAULTS };
+  const segments = document.querySelectorAll(".seg[data-pref]");
+  const checks = document.querySelectorAll("input.check[data-pref]");
+  const coverRow = $("tagCoverRow");
+  const reset = $("prefsReset");
+  const note = $("prefsNote");
+  const initialNote = note.textContent;
+  let current;
   let noteTimer = null;
 
-  function paint() {
-    for (const seg of document.querySelectorAll(".seg[data-pref]")) {
-      for (const b of seg.children) b.setAttribute("aria-checked", String(b.dataset.value === String(current[seg.dataset.pref])));
+  function paint(s) {
+    current = s;
+    for (const seg of segments) {
+      const key = seg.dataset.pref;
+      for (const b of seg.children) {
+        b.setAttribute("aria-checked", String(b.dataset.value === String(s[key])));
+        b.disabled = key === "tagCover" && !s.tags;
+      }
     }
-    for (const cb of document.querySelectorAll("input.check[data-pref]")) cb.checked = !!current[cb.dataset.pref];
-    // без тегов размер обложки в них ни на что не влияет
-    $("tagCoverRow").classList.toggle("off", !current.tags);
-    for (const b of $("tagCoverRow").querySelectorAll("button")) b.disabled = !current.tags;
+    for (const cb of checks) {
+      cb.checked = s[cb.dataset.pref];
+      cb.disabled = false;
+    }
+    coverRow.classList.toggle("off", !s.tags);
+    reset.disabled = false;
   }
 
-  async function save(key, value) {
-    current = EXT.normalizeSettings({ ...current, [key]: value });
-    paint();
-    await chrome.storage.local.set({ settings: current });
-    $("prefsNote").textContent = "Сохранено. Действует со следующей загрузки, уже скачанные треки не меняются.";
+  async function save(changes) {
+    let message;
+    try {
+      await EXT.saveSettings(changes);
+      message = changes ? "Настройки сохранены." : "Настройки сброшены.";
+    } catch {
+      paint(current);
+      message = "Не удалось сохранить настройки. Попробуйте ещё раз.";
+    }
     clearTimeout(noteTimer);
+    note.textContent = message;
     noteTimer = setTimeout(() => {
-      $("prefsNote").textContent = "Действуют со следующей загрузки. Уже скачанные треки не меняются.";
+      note.textContent = initialNote;
     }, 4000);
   }
 
-  for (const seg of document.querySelectorAll(".seg[data-pref]")) {
+  for (const seg of segments) {
     const key = seg.dataset.pref;
     for (const value of EXT.CHOICES[key]) {
       const b = document.createElement("button");
       b.type = "button";
       b.setAttribute("role", "radio");
       b.dataset.value = String(value);
-      b.textContent = LABELS[key][value];
-      b.addEventListener("click", () => save(key, value));
+      b.textContent = LABELS[key]?.[value] || String(value);
+      b.disabled = true;
+      b.addEventListener("click", () => save({ [key]: value }));
       seg.append(b);
     }
   }
-  for (const cb of document.querySelectorAll("input.check[data-pref]")) {
-    cb.addEventListener("change", () => save(cb.dataset.pref, cb.checked));
+  for (const cb of checks) {
+    cb.disabled = true;
+    cb.addEventListener("change", () => save({ [cb.dataset.pref]: cb.checked }));
   }
+  reset.disabled = true;
+  reset.addEventListener("click", () => {
+    if (confirm("Вернуть настройки к значениям по умолчанию?")) save(null);
+  });
 
   // настройки поменяли в другой вкладке загрузок
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area === "local" && ch.settings) {
-      current = EXT.normalizeSettings(ch.settings.newValue);
-      paint();
+      paint(EXT.normalizeSettings(ch.settings.newValue));
     }
   });
 
   EXT.loadSettings().then((s) => {
-    current = s;
-    paint();
+    if (!current) paint(s);
   });
-  paint();
 })();

@@ -112,6 +112,7 @@ function getDir(path) {
 // Без ограничений по времени один зависший ответ сервера останавливает всю очередь.
 const CONNECT_TIMEOUT = 30000; // ждём начала ответа
 const STALL_TIMEOUT = 45000;   // ждём следующего куска данных
+const COVER_TIMEOUT = 10000;   // обложка не должна задерживать скачивание трека
 const ATTEMPTS = 3;
 
 class Stalled extends Error {}
@@ -130,9 +131,16 @@ const checkCancel = () => {
 };
 
 const sleep = async (ms) => {
+  checkCancel();
+  const signal = activeSignal;
   await new Promise((r) => {
-    const t = setTimeout(r, ms);
-    if (activeSignal) activeSignal.addEventListener("abort", () => { clearTimeout(t); r(); }, { once: true });
+    const finish = () => {
+      clearTimeout(t);
+      signal?.removeEventListener("abort", finish);
+      r();
+    };
+    const t = setTimeout(finish, ms);
+    signal?.addEventListener("abort", finish, { once: true });
   });
   checkCancel();
 };
@@ -173,9 +181,9 @@ async function get(url) {
     checkCancel();
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), CONNECT_TIMEOUT);
-    if (activeSignal) activeSignal.addEventListener("abort", () => ctrl.abort(), { once: true });
     try {
-      const r = await fetch(url, { signal: ctrl.signal, credentials: "omit" });
+      const signal = activeSignal ? AbortSignal.any([activeSignal, ctrl.signal]) : ctrl.signal;
+      const r = await fetch(url, { signal, credentials: "omit" });
       clearTimeout(timer);
       if (r.ok) {
         r._ctrl = ctrl; // чтобы оборвать загрузку, если данные перестанут идти
@@ -221,15 +229,19 @@ function cover(uri, size = "1000x1000") {
   if (!url) return Promise.resolve(null);
   if (!covers.has(url)) {
     if (covers.size > 40) covers.delete(covers.keys().next().value);
-    covers.set(url, (async () => {
+    const pending = (async () => {
       try {
-        const r = await fetch(url, { credentials: "omit" });
+        const timeout = AbortSignal.timeout(COVER_TIMEOUT);
+        const signal = activeSignal ? AbortSignal.any([activeSignal, timeout]) : timeout;
+        const r = await fetch(url, { credentials: "omit", signal });
         if (!r.ok || !/image\/jpe?g/.test(r.headers.get("content-type") || "")) return null;
         return new Uint8Array(await r.arrayBuffer());
       } catch {
         return null; // без обложки трек всё равно скачается
       }
-    })());
+    })();
+    covers.set(url, pending);
+    pending.then((pic) => { if (!pic && covers.get(url) === pending) covers.delete(url); });
   }
   return covers.get(url);
 }
@@ -237,41 +249,39 @@ function cover(uri, size = "1000x1000") {
 // ------------------------------------------------------------ ссылки на файлы
 // Ссылку на файл даёт сайт — её получает сборщик во вкладке Яндекс Музыки. Просим пачкой,
 // заранее для нескольких следующих треков, но не для всего альбома: ссылки живут не вечно.
-const linkReqs = new Map(); // id → Promise<{url}|{error}>
-let linkQuality = "best";    // качество для ссылок текущей загрузки
-function requestLinks(ids) {
-  const need = ids.filter((id) => !linkReqs.has(id));
-  if (!need.length) return;
-  const all = chrome.runtime.sendMessage({ type: "links", ids: need, quality: linkQuality })
-    .then((r) => r || { error: "Вкладка Яндекс Музыки не ответила" }, (e) => ({ error: String(e.message || e) }));
-  for (const id of need) {
-    linkReqs.set(id, all.then((r) => (r.links && r.links[id]) || { error: r.error || "нет ссылки на файл" }));
+async function requestLinks(ids, quality) {
+  try {
+    return await chrome.runtime.sendMessage({ type: "links", ids, quality })
+      || { error: "Вкладка Яндекс Музыки не ответила" };
+  } catch (e) {
+    return { error: String(e.message || e) };
   }
 }
-function forgetLink(id) {
-  linkReqs.delete(id);
-}
+const fileLink = (result, id) => result.links?.[id] || { error: result.error || "нет ссылки на файл" };
 
 // Скачивает один трек, повторяя при обрывах. Ссылка устарела (403/410) — просит новую один раз.
-async function saveTrack(dir, t, tag) {
+async function saveTrack(dir, t, tag, link, quality) {
   let renewed = false;
   for (let i = 1; ; i++) {
     checkCancel();
-    const link = await linkReqs.get(t.id);
-    if (!link || link.error) {
-      const err = new Error((link && link.error) || "нет ссылки на файл");
-      err.final = !!(link && link.final);
+    if (link.error) {
+      const err = new Error(link.error);
+      err.final = !!link.final;
       throw err;
     }
     try {
-      await writeTrack(dir, t.stem + ".mp3", await get(link.url), tag);
+      const response = await get(link.url);
+      try {
+        await writeTrack(dir, t.stem + ".mp3", response, tag);
+      } finally {
+        response._ctrl.abort();
+      }
       return t.stem + ".mp3";
     } catch (e) {
       if (e instanceof Cancelled) throw e;
       if (e instanceof HttpError && [403, 410].includes(e.status) && !renewed) {
         renewed = true;
-        forgetLink(t.id);
-        requestLinks([t.id]);
+        link = fileLink(await requestLinks([t.id], quality), t.id);
         continue;
       }
       if (e instanceof HttpError || i >= ATTEMPTS) throw e;
@@ -366,7 +376,6 @@ async function downloadItem(data, view) {
   const signal = activeSignal || new AbortController().signal;
   // настройки берутся в начале каждой загрузки: изменения действуют со следующей
   const settings = await EXT.loadSettings();
-  linkQuality = settings.quality;
   view.status("Сверяю с уже скачанным…");
   const dir = await getDir(data.root);
   const stats = { total: 0, done: 0, renamed: 0, removed: 0, kept: 0, unavailable: 0 };
@@ -379,7 +388,7 @@ async function downloadItem(data, view) {
     lastStep = now;
     view.status(text);
   };
-  const jobs = await syncFolder(data, dir, stats, step);
+  const jobs = await syncFolder(data, dir, stats, step, settings.parallel);
   for (const t of data.tracks) if (t.unavailable && !t.file) view.skipped(`${trackName(t)} — ${t.unavailable}`);
   const total = stats.total - stats.unavailable;
   let done = stats.done, failed = 0, unavailable = stats.unavailable;
@@ -411,14 +420,19 @@ async function downloadItem(data, view) {
   };
 
   let next = 0;
+  let batch;
   async function worker() {
     while (next < jobs.length && !signal.aborted) {
       const i = next++;
       const t = jobs[i];
-      requestLinks(jobs.slice(i, i + LINK_BATCH).map((x) => x.id));
+      if (i % LINK_BATCH === 0) {
+        const ids = [...new Set(jobs.slice(i, i + LINK_BATCH).map(({ id }) => id))];
+        batch = requestLinks(ids, settings.quality);
+      }
+      const links = batch;
       try {
         const tag = await tagFor(t);
-        t.file = await saveTrack(dir, t, tag);
+        t.file = await saveTrack(dir, t, tag, fileLink(await links, t.id), settings.quality);
         done++;
       } catch (e) {
         if (signal.aborted) return; // отмена — не ошибка
@@ -429,8 +443,6 @@ async function downloadItem(data, view) {
           failed++;
           view.error(`${trackName(t)} — ${e.message || e}`);
         }
-      } finally {
-        forgetLink(t.id);
       }
       view.update(done, total - (unavailable - stats.unavailable), failed);
     }
@@ -495,8 +507,9 @@ function reportingView(view, job) {
 // ------------------------------------------------------------ уведомления
 // Если вкладка загрузок в фоне, о конце серии загрузок сообщаем системным уведомлением.
 const NOTE_ID = "ymd-done";
-function notify(title, message) {
+async function notify(title, message) {
   if (!document.hidden || !chrome.notifications) return;
+  if (!(await EXT.loadSettings()).notify || !document.hidden) return;
   try { // уведомление — не главное: если не вышло, загрузка всё равно считается удачной
     chrome.notifications.clear(NOTE_ID); // новое заменяет прежнее, а не копится стопкой
     chrome.notifications.create(NOTE_ID, {
@@ -934,7 +947,6 @@ async function processQueue() {
       activeSignal = null;
       currentKey = null;
       currentCtrl = null;
-      linkReqs.clear();
     }
     if (queueLost) { seen.delete(item.key); break; } // задача остаётся в очереди для той вкладки
     await chrome.runtime.sendMessage({ type: "taken", key: item.key });
