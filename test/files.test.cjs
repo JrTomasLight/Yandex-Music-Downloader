@@ -141,6 +141,12 @@ test("syncFolder: новый трек в начале, перестановка 
 
 test("syncFolder: два трека меняются местами — имена не теряются", async () => {
   const dir = memoryDir();
+  const getFileHandle = dir.getFileHandle;
+  // Chromium запрещает начальную тильду в именах файлов в выбранной папке.
+  dir.getFileHandle = async (name, options) => {
+    if (name.startsWith("~")) throw new TypeError("Name is not allowed.");
+    return getFileHandle(name, options);
+  };
   await put(dir, {
     "01. A - a.mp3": "AAA", "02. A - b.mp3": "BBB",
     "_сведения/info.json": JSON.stringify({ files: { a: "01. A - a.mp3", b: "02. A - b.mp3" } }),
@@ -151,7 +157,7 @@ test("syncFolder: два трека меняются местами — имен
   assert.equal(files["01. A - b.mp3"], "BBB");
   assert.equal(files["02. A - a.mp3"], "AAA");
   assert.equal(s.removed, 0);
-  assert.ok(!Object.keys(files).some((n) => n.includes("~ymd")));
+  assert.ok(!Object.keys(files).some((n) => n.endsWith(".tmp")));
 });
 
 test("syncFolder: сайт показал меньше 80% — ничего не убираем", async () => {

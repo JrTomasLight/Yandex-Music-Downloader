@@ -276,7 +276,8 @@ async function syncFolder(data, dir, stats, step = () => {}) {
   if (renames.length) {
     let n = 0;
     await pool(renames, FILE_OPS_PARALLEL, async (r) => {
-      r.tmp = `~ymd-${Math.random().toString(36).slice(2)}.tmp`;
+      // Chromium отклоняет имена с начальной тильдой в локальных папках.
+      r.tmp = `_ymd-${Math.random().toString(36).slice(2)}.tmp`;
       await moveFile(dir, r.from, dir, r.tmp);
       names.delete(r.from);
     });
