@@ -93,9 +93,10 @@ test("настройки: значения по умолчанию и защит
   const plain = (v) => JSON.parse(JSON.stringify(v));
   assert.deepEqual(plain(EXT.normalizeSettings(undefined)), plain(EXT.DEFAULTS));
   assert.deepEqual(plain(EXT.normalizeSettings({ parallel: 5, quality: "192", tags: false, tagCover: "none", coverFile: false })),
-    { parallel: 5, quality: "192", tags: false, tagCover: "none", coverFile: false, notify: true });
+    { parallel: 5, quality: "192", numbering: "renumber", tags: false, tagCover: "none", coverFile: false, notify: true });
+  assert.equal(EXT.normalizeSettings({ numbering: "keep" }).numbering, "keep");
   // неизвестные и испорченные значения — по умолчанию
-  const s = plain(EXT.normalizeSettings({ parallel: 40, quality: "flac", tags: "да", tagCover: "1x1", extra: 1 }));
+  const s = plain(EXT.normalizeSettings({ parallel: 40, quality: "flac", numbering: "other", tags: "да", tagCover: "1x1", extra: 1 }));
   assert.deepEqual(s, plain(EXT.DEFAULTS));
 });
 

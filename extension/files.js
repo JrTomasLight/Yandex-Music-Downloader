@@ -151,6 +151,7 @@ function buildId3(t, cover) {
   text("TALB", t.album);
   if (t.track) text("TRCK", t.trackTotal ? `${t.track}/${t.trackTotal}` : String(t.track));
   if (t.discTotal > 1) text("TPOS", `${t.disc}/${t.discTotal}`);
+  else if (t.ugc && t.disc) text("TPOS", t.disc);
   text("TYER", t.year ? String(t.year) : "");
   if (cover && cover.length) frames.push(id3Picture(cover));
   const size = frames.reduce((n, f) => n + f.length, 0);
@@ -297,11 +298,24 @@ async function finishRenames({ dir, infoDir, info, data, names, stats, step, par
   await infoDir.removeEntry(RENAME_FILE);
 }
 
+// В режиме «Сохранять» считаем номера до переноса убранных треков. Посторонние файлы не учитываем.
+function playlistNumbers(old, names, count) {
+  let last = 0, width = 0;
+  for (const name of old.values()) {
+    if (!names.has(name)) continue;
+    const prefix = /^(\d+)\. /.exec(name);
+    if (!prefix) continue;
+    last = Math.max(last, Number(prefix[1]));
+    width = Math.max(width, prefix[1].length);
+  }
+  return { last, width: width || Math.max(2, String(count).length) };
+}
+
 // Файлы трека узнаются по описанию в _сведения/info.json (id трека → имя файла), а если его нет —
 // по совпадению имени. Сдвинувшиеся треки переименовываются, убранные — переносятся в отдельную папку,
 // недостающие возвращаются списком для скачивания. Каждый трек получает t.file — имя файла в папке.
 // keepMissing — сайт показал не все треки: файлы тех, кого нет в списке, оставляем на месте.
-async function syncFolder(data, dir, stats, step = () => {}, parallel = EXT.DEFAULTS.parallel) {
+async function syncFolder(data, dir, stats, step = () => {}, parallel = EXT.DEFAULTS.parallel, numbering = EXT.DEFAULTS.numbering) {
   const names = new Set();
   for await (const [name, h] of dir.entries()) if (h.kind === "file") names.add(name);
   const fileOf = (t) => t.stem + ".mp3";
@@ -337,18 +351,19 @@ async function syncFolder(data, dir, stats, step = () => {}, parallel = EXT.DEFA
   }
   const old = new Map(Object.entries((info && info.files) || {}));
   const keepMissing = !!(data.expected && data.tracks.length < data.expected * PARTIAL_SHARE);
+  const keepNumbers = data.kind === "playlist" && numbering === "keep";
+  const numbers = keepNumbers && old.size ? playlistNumbers(old, names, data.tracks.length) : null;
 
   const renames = [];
   const wanted = new Set();
   for (const t of data.tracks) {
     stats.total++;
-    const target = fileOf(t);
     const was = old.get(t.id);
     old.delete(t.id);
     if (was && names.has(was)) {
-      t.file = target;
+      t.file = keepNumbers ? was : fileOf(t);
       wanted.add(was);
-      if (was !== target) renames.push({ id: t.id, from: was, to: target });
+      if (was !== t.file) renames.push({ id: t.id, from: was, to: t.file });
       stats.done++;
     } else if (t.unavailable) {
       stats.unavailable++;
@@ -356,13 +371,15 @@ async function syncFolder(data, dir, stats, step = () => {}, parallel = EXT.DEFA
   }
 
   // файлы треков, которых больше нет в списке
-  const gone = [...old.values()].filter((n) => names.has(n) && !wanted.has(n));
+  const gone = [...old].filter(([, name]) => names.has(name) && !wanted.has(name));
   if (gone.length && keepMissing) {
     stats.kept += gone.length;
+    // При следующей полной сверке эти треки нужно узнать по id, даже если их позиции изменились.
+    if (keepNumbers) data.keptFiles = Object.fromEntries(gone);
   } else if (gone.length) {
     const removed = await removedDir(dir, data);
     let n = 0;
-    await pool(gone, parallel, async (name) => {
+    await pool(gone, parallel, async ([, name]) => {
       await moveFile(dir, name, removed.handle, removed.freeName(name));
       names.delete(name);
       stats.removed++;
@@ -387,6 +404,11 @@ async function syncFolder(data, dir, stats, step = () => {}, parallel = EXT.DEFA
   // остальное: файл с нужным именем уже есть (описания не было) — берём его, иначе качаем
   for (const t of data.tracks) {
     if (t.file || t.unavailable) continue;
+    if (keepNumbers) {
+      // При первой загрузке оставляем позиции из сбора, включая пропуски недоступных треков.
+      t.track = numbers ? ++numbers.last : parseInt(t.stem, 10);
+      if (numbers) t.stem = t.stem.replace(/^\d+\. /, String(t.track).padStart(numbers.width, "0") + ". ");
+    }
     const target = fileOf(t);
     if (names.has(target) && (await fileSize(dir, target)) > 0) {
       t.file = target;
@@ -403,7 +425,7 @@ async function writeInfo(data, dir, r) {
   const infoDir = await dir.getDirectoryHandle(INFO_DIR, { create: true });
   await writeReadme(infoDir, INFO_README);
   const prev = await readJson(infoDir, INFO_FILE);
-  const files = {};
+  const files = { ...data.keptFiles };
   // треки, которые сейчас недоступны, но были скачаны раньше, из описания не выпадают
   if (prev && prev.files) {
     for (const t of data.tracks) if (!t.file && prev.files[t.id]) files[t.id] = prev.files[t.id];

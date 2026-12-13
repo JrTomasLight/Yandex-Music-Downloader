@@ -65,6 +65,39 @@ test("downloadItem: большой плейлист скачивается па�
   assert.equal(env.notifications.length, 0);
 });
 
+test("downloadItem: в режиме «Сохранять» новый трек в начале получает следующий номер, порядок задаёт m3u8", async () => {
+  const settings = { numbering: "keep", tags: false };
+  const env = setup(settings, async (url) => new Response(new URL(url).pathname.slice(1)));
+  env.start();
+  // Одинаковые названия у разных id: имя первого файла уже занято другим треком.
+  const list = (ids) => {
+    const data = playlist(ids.length);
+    data.tracks.forEach((t, i) => {
+      t.id = ids[i];
+      t.stem = `0${i + 1}. Трек`;
+    });
+    return data;
+  };
+  await env.downloadItem(list(["a", "b"]), view);
+  const order = ["c", "a", "b"];
+  assert.equal((await env.downloadItem(list(order), view)).fresh, 1);
+  const files = dumpDir(env.root);
+  assert.equal(files["Плейлист/01. Трек.mp3"], "a");
+  assert.equal(files["Плейлист/02. Трек.mp3"], "b");
+  assert.equal(files["Плейлист/03. Трек.mp3"], "c");
+  assert.deepEqual(JSON.parse(files["Плейлист/_сведения/info.json"]).files,
+    { a: "01. Трек.mp3", b: "02. Трек.mp3", c: "03. Трек.mp3" });
+  assert.deepEqual(files["Плейлист/Тест.m3u8"].split("\r\n").filter((line) => line.endsWith(".mp3")),
+    ["03. Трек.mp3", "01. Трек.mp3", "02. Трек.mp3"]);
+
+  settings.numbering = "renumber";
+  assert.equal((await env.downloadItem(list(order), view)).fresh, 0);
+  const renamed = dumpDir(env.root);
+  assert.equal(renamed["Плейлист/01. Трек.mp3"], "c");
+  assert.equal(renamed["Плейлист/02. Трек.mp3"], "a");
+  assert.equal(renamed["Плейлист/03. Трек.mp3"], "b");
+});
+
 test("downloadItem: зависшая обложка не блокирует скачивание трека", async () => {
   let aborted = false;
   const env = setup({ parallel: 1 }, async (url, { signal }) => {

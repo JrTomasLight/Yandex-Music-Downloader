@@ -102,12 +102,16 @@ self.EXT = (() => {
   const DEFAULTS = Object.freeze({
     parallel: 3,          // загрузки и операции с файлами: от 1 до 5 одновременно
     quality: "best",      // "best" — до 320 кбит/с, "192" — экономное
+    numbering: "renumber", // "renumber" — по порядку плейлиста, "keep" — сохранять номера файлов
     tags: true,           // теги ID3 в файлах
     tagCover: "600x600",  // обложка в тегах: 400x400, 600x600, 1000x1000, "none"
     coverFile: true,      // cover.jpg рядом с треками альбома
     notify: true,         // системное уведомление в конце очереди
   });
-  const CHOICES = { parallel: [1, 2, 3, 4, 5], quality: ["best", "192"], tagCover: ["400x400", "600x600", "1000x1000", "none"] };
+  const CHOICES = {
+    parallel: [1, 2, 3, 4, 5], quality: ["best", "192"], numbering: ["renumber", "keep"],
+    tagCover: ["400x400", "600x600", "1000x1000", "none"],
+  };
   function normalizeSettings(s) {
     const out = { ...DEFAULTS };
     for (const k of Object.keys(DEFAULTS)) {

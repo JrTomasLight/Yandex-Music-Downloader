@@ -95,9 +95,22 @@
 
   // album — альбом, из которого берутся год, обложка и номер (у трека их может быть несколько)
   function trackInfo(t, album) {
+    if (t.trackSource === "UGC") {
+      const meta = t.metaData || {};
+      const title = (t.title || "").replace(/\.(mp3|mp4|m4a|aac|flac|wav|ogg)$/i, "");
+      return {
+        id: String(t.id), ugc: true, albumId: null,
+        title: withVersion(title, t.version),
+        artists: names(t.artists) || t.ugcArtistName || "",
+        album: meta.album || "", albumArtist: "", year: meta.year || null, genre: null,
+        disc: meta.volume || null, track: null,
+        cover: t.coverUri || null, durationMs: t.durationMs || 0,
+        link: null, unavailable: unavailableReason(t),
+      };
+    }
     const a = album || (t.albums && t.albums[0]) || {};
     const pos = (t.albums || []).find((x) => String(x.id) === String(a.id));
-    const tp = (pos && pos.trackPosition) || a.trackPosition || {};
+    const tp = pos?.trackPosition || {};
     return {
       id: String(t.id),
       albumId: a.id ? String(a.id) : null,
@@ -117,33 +130,91 @@
   }
 
   // ---------------------------------------------------------------- альбом
+  async function albumVolumes(a, path, progress) {
+    const volumes = a.volumes || [];
+    const pg = a.pager;
+    const count = volumes.reduce((n, v) => n + (v?.length || 0), 0);
+    const paged = Number.isInteger(pg?.page) && pg.page >= 0
+      && Number.isInteger(pg.perPage) && pg.perPage > 0 && Number.isInteger(pg.total) && pg.total > 0;
+    if (!paged || !a.trackCount || count >= a.trackCount) return volumes.filter((v) => v?.length);
+
+    // Учитываем пересечения страниц. Если сайт игнорирует page, остановимся на первом повторе.
+    const seen = new Set();
+    const discs = [];
+    function append(page) {
+      (page.volumes || []).forEach((vol, d) => {
+        for (const t of vol || []) {
+          const id = String(t.id);
+          if (seen.has(id)) continue;
+          seen.add(id);
+          (discs[d] ||= []).push(t);
+        }
+      });
+    }
+    append(a);
+    for (let i = 1; i < 50 && seen.size < a.trackCount; i++) {
+      const before = seen.size;
+      progress(`Альбом: прочитано треков ${before} из ${a.trackCount}…`);
+      const next = await api(`${path}&page=${pg.page + i}&pageSize=${pg.perPage}`,
+        { onRetry: retryNote("Альбом", progress) });
+      if (!next?.volumes) break;
+      append(next);
+      if (seen.size === before || !next.pager) break;
+    }
+    return discs.filter((v) => v.length);
+  }
+
   async function collectAlbum(id, progress) {
     progress("Альбом: читаю список треков…");
-    const a = await api(`/albums/${encodeURIComponent(id)}/with-tracks?resumeStream=false&richTracks=true`,
-      { onRetry: retryNote("Альбом", progress) });
+    const path = `/albums/${encodeURIComponent(id)}/with-tracks?resumeStream=false&richTracks=true`;
+    const a = await api(path, { onRetry: retryNote("Альбом", progress) });
     if (!a || !a.id) throw new Error("Альбом не найден.");
-    const volumes = (a.volumes || []).filter((v) => v && v.length);
+    let volumes = await albumVolumes(a, path, progress);
     const title = withVersion(a.title, a.version);
-    const various = (a.artists || []).some((x) => x.various) || !(a.artists || []).length;
-    const albumArtist = various ? "Сборники" : names(a.artists);
-    const folderArtist = various ? "Сборники" : (a.artists[0] && a.artists[0].name) || "Неизвестный исполнитель";
     const year = a.year || (a.releaseDate ? +String(a.releaseDate).slice(0, 4) : null);
-    const root = `${safeName(folderArtist)}/${safeName(year ? `${year} - ${title}` : title)}`;
+    const book = a.type === "audiobook";
+    const podcast = !book && (a.type === "podcast" || a.metaType === "podcast");
+    const media = book ? "audiobook" : podcast ? "podcast" : null;
+    const various = !media && (!a.artists?.length || a.artists.some((x) => x.various));
+    let albumArtist, root;
+    if (podcast) {
+      albumArtist = title;
+      root = `Подкасты/${safeName(title)}`;
+    } else if (book) {
+      albumArtist = names(a.artists) || "Неизвестный автор";
+      root = `Аудиокниги/${safeName(albumArtist)}/${safeName(title)}`;
+    } else {
+      albumArtist = various ? "Сборники" : names(a.artists);
+      const folderArtist = various ? "Сборники" : a.artists[0]?.name || "Неизвестный исполнитель";
+      root = `${safeName(folderArtist)}/${safeName(year ? `${year} - ${title}` : title)}`;
+    }
+    if (media) {
+      const items = volumes.flat();
+      if (podcast && a.sortOrder !== "asc") items.reverse();
+      volumes = [items];
+    }
     const multi = volumes.length > 1;
     const tracks = [];
     volumes.forEach((vol, d) => {
-      const width = Math.max(2, String(vol.length).length);
+      const width = podcast ? 3 : Math.max(2, String(vol.length).length);
       vol.forEach((t, i) => {
         const info = trackInfo(t, a);
         info.disc = d + 1;
         info.discTotal = volumes.length;
-        info.track = i + 1;
-        info.trackTotal = vol.length;
+        if (podcast) {
+          // Номера выпусков могут начинаться с любого числа, поэтому не пишем «5/3» в тег.
+          info.track = info.track || i + 1;
+          info.year = Number(t.pubDate?.slice(0, 4)) || year;
+        } else {
+          info.track = i + 1;
+          info.trackTotal = vol.length;
+        }
+        if (media) info.artists = albumArtist;
         info.albumArtist = albumArtist;
         info.n = tracks.length + 1;
         // в сборнике исполнитель у каждого трека свой — пишем его в имя файла
-        const who = various || (info.artists && info.artists !== names(a.artists)) ? `${info.artists} - ` : "";
-        info.stem = (multi ? `${d + 1}-` : "") + `${pad(i + 1, width)}. ` + safeName(who + info.title, 120);
+        const who = various || (info.artists && info.artists !== albumArtist) ? `${info.artists} - ` : "";
+        info.stem = (multi ? `${d + 1}-` : "") + `${pad(info.track, width)}. ` + safeName(who + info.title, 120);
         tracks.push(info);
       });
     });
@@ -151,6 +222,7 @@
     progress(`Альбом «${title}»: ${found} ${plural(found, "трек", "трека", "треков")}`);
     return {
       id: `album/${a.id}`, kind: "album", title, artist: albumArtist, year, root,
+      ...(media && { media }),
       url: `https://music.yandex.ru/album/${a.id}`,
       cover: a.coverUri || (a.cover && a.cover.uri) || null,
       found, expected: a.trackCount || found, tracks,

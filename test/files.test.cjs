@@ -63,6 +63,12 @@ test("buildId3: без обложки, одного диска и года", () 
   assert.equal(frames.APIC, undefined);
 });
 
+test("buildId3: у загруженного трека номер диска без общего числа дисков", () => {
+  const t = { ugc: true, disc: 2, album: "Концерт", year: 2021 };
+  assert.equal(parseId3(F.buildId3(t)).frames.TPOS, "2");
+  assert.equal(parseId3(F.buildId3({ ...t, disc: null })).frames.TPOS, undefined);
+});
+
 test("buildId3: большой тег — размер синхронно-безопасный", () => {
   const big = new Uint8Array(300000).fill(7);
   const tag = F.buildId3(track(), big);
@@ -137,6 +143,73 @@ test("syncFolder: новый трек в начале, перестановка 
   assert.equal(s.removed, 1);
   assert.equal(s.done, 2);
   assert.deepEqual(Array.from(data.tracks, (t) => t.file || null), [null, "02. A - c.mp3", "03. A - a.mp3"]);
+});
+
+const syncKeep = (data, dir, s = stats()) => F.syncFolder(data, dir, s, undefined, undefined, "keep");
+
+test("syncFolder keep: первая загрузка сохраняет позиции, в TRCK попадает номер файла", async () => {
+  const data = playlist(["a", "b", "c"]);
+  data.tracks[1].unavailable = "трек удалён";
+  data.tracks[2].track = 7; // номер в исходном альбоме
+  const jobs = await syncKeep(data, memoryDir());
+  assert.deepEqual(Array.from(jobs, (t) => t.stem), ["01. A - a", "03. A - c"]);
+  assert.equal(parseId3(F.buildId3(jobs[1])).frames.TRCK, "3");
+});
+
+test("syncFolder keep: старые имена не меняются, новые номера продолжаются с максимума до переноса убранных", async () => {
+  const dir = memoryDir();
+  const saved = { a: "0002. Старое название.mp3", b: "Без номера.mp3", c: "0010. A - c.mp3", d: "0100. Пропал.mp3" };
+  await put(dir, {
+    [saved.a]: "AAA", [saved.b]: "BBB", [saved.c]: "CCC", "9999. Чужой.mp3": "X",
+    "_сведения/info.json": JSON.stringify({ files: saved }),
+  });
+  const data = playlist(["x", "b", "a", "y"]);
+  const s = stats();
+  const jobs = await syncKeep(data, dir, s);
+  assert.equal(s.renamed, 0);
+  assert.equal(s.removed, 1);
+  assert.deepEqual(data.tracks.map((t) => t.file), [undefined, saved.b, saved.a, undefined]);
+  assert.deepEqual(Array.from(jobs, (t) => t.stem), ["0011. A - x", "0012. A - y"]);
+  assert.equal(parseId3(F.buildId3(jobs[0])).frames.TRCK, "11");
+  const files = dumpDir(dir);
+  assert.equal(files[saved.a], "AAA");
+  assert.equal(files[saved.b], "BBB");
+  assert.equal(files["_убраны из плейлиста/" + saved.c], "CCC");
+  assert.equal(files[saved.c], undefined);
+});
+
+test("syncFolder keep: при неполном ответе сохраняются имена и id, номер может вырасти на разряд", async () => {
+  const dir = memoryDir();
+  const saved = { a: "01. A - a.mp3", b: "99. A - b.mp3" };
+  await put(dir, {
+    [saved.a]: "AAA", [saved.b]: "BBB", "_сведения/info.json": JSON.stringify({ files: saved }),
+  });
+  const partial = playlist(["a"], { expected: 3 });
+  const s = stats();
+  await syncKeep(partial, dir, s);
+  await F.writeInfo(partial, dir, { failed: 0 });
+  assert.equal(s.kept, 1);
+  assert.equal(s.removed, 0);
+  const data = playlist(["b", "x", "a"]);
+  const jobs = await syncKeep(data, dir);
+  assert.deepEqual(Array.from(jobs, (t) => t.stem), ["100. A - x"]);
+  assert.equal(data.tracks[0].file, saved.b);
+  assert.equal(data.tracks[2].file, saved.a);
+});
+
+test("syncFolder keep: альбом по-прежнему перенумеровывается", async () => {
+  const dir = memoryDir();
+  await put(dir, {
+    "01. A - a.mp3": "AAA", "_сведения/info.json": JSON.stringify({ files: { a: "01. A - a.mp3" } }),
+  });
+  const data = playlist(["x", "a"], { kind: "album" });
+  data.tracks[0].track = 1;
+  const s = stats();
+  const jobs = await syncKeep(data, dir, s);
+  assert.equal(s.renamed, 1);
+  assert.equal(dumpDir(dir)["02. A - a.mp3"], "AAA");
+  assert.equal(jobs[0].stem, "01. A - x");
+  assert.equal(jobs[0].track, 1);
 });
 
 test("syncFolder: два трека меняются местами — имена не теряются", async () => {
@@ -357,6 +430,7 @@ test("syncFolder: отдельные треки — только пропуск 
 test("writeInfo: info.json, readme и m3u8 плейлиста", async () => {
   const dir = memoryDir();
   const data = playlist(["a", "b", "c"]);
+  data.tracks[0].link = null; // у загруженного трека нет ссылки на сайте
   data.tracks[0].file = "01. A - a.mp3";
   data.tracks[2].file = "03. A - c.mp3";
   await F.writeInfo(data, dir, { failed: 1 });

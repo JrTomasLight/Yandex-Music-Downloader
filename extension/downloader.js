@@ -388,7 +388,7 @@ async function downloadItem(data, view) {
     lastStep = now;
     view.status(text);
   };
-  const jobs = await syncFolder(data, dir, stats, step, settings.parallel);
+  const jobs = await syncFolder(data, dir, stats, step, settings.parallel, settings.numbering);
   for (const t of data.tracks) if (t.unavailable && !t.file) view.skipped(`${trackName(t)} — ${t.unavailable}`);
   const total = stats.total - stats.unavailable;
   let done = stats.done, failed = 0, unavailable = stats.unavailable;

@@ -4,6 +4,7 @@
 (() => {
   const LABELS = {
     quality: { best: "Лучшее", 192: "Экономное" },
+    numbering: { renumber: "По порядку", keep: "Сохранять" },
     tagCover: { "400x400": "400 px", "600x600": "600 px", "1000x1000": "1000 px", none: "Без обложки" },
   };
   const segments = document.querySelectorAll(".seg[data-pref]");

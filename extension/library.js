@@ -326,7 +326,7 @@ function fmtDate(ts) {
   return d.toLocaleDateString("ru-RU", opts);
 }
 
-// Скачанное — это папки с _сведения/info.json: «Исполнитель/Альбом» и «Плейлисты/Название».
+// У аудиокниг между общей папкой и названием есть ещё папка автора.
 async function scanLibrary() {
   const out = [];
   const visit = async (dir, path, depth) => {
@@ -340,7 +340,7 @@ async function scanLibrary() {
       });
       return;
     }
-    if (depth >= 2) return;
+    if (depth >= (path.startsWith("Аудиокниги/") ? 3 : 2)) return;
     for await (const [name, h] of dir.entries()) {
       if (h.kind !== "directory" || name.startsWith("_") || name === SINGLES_DIR) continue;
       await visit(h, path ? `${path}/${name}` : name, depth + 1);
